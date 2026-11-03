@@ -210,6 +210,51 @@ describe("parseImportedWorkbook", () => {
   });
 });
 
+describe("parseImportedWorkbook — classeur Dashboard_Production réel", () => {
+  const registryHeader = [null, "DATE", "ARTICLE ", "TEMPS TOTAL PROD . (h)\nPar article", "ARRÊTS PLAN. (h)", " ARRÊTS NON PL.(h)", "PROD. (T)", "REBUTS (T)", "CADENCE STD\nD'article", "DISPO. %", "PERF. % / article", "QUALITÉ %", "TRS % / article", "H. RÉELLES"];
+
+  it("lit une date et une cadence calculées par une formule (feuille Novembre_2026 : =DATE(2026,11,2))", async () => {
+    const workbook = new ExcelJS.Workbook();
+    const worksheet = workbook.addWorksheet("Novembre_2026");
+    worksheet.addRow(registryHeader);
+    worksheet.addRow([null, null, "CM1", 15.5, 0.5, 1, 100, 0, null]);
+    worksheet.getCell("B2").value = { formula: "DATE(2026,11,2)", result: new Date(Date.UTC(2026, 10, 2)) } as ExcelJS.CellFormulaValue;
+    worksheet.getCell("B2").numFmt = "[$-40C]d-mmm;@";
+    worksheet.getCell("I2").value = { formula: 'IF(TRIM(C2)="CM1",$BI$25,"")', result: 10 } as ExcelJS.CellFormulaValue;
+
+    const parsed = await parseImportedWorkbook(Buffer.from(await workbook.xlsx.writeBuffer()));
+
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.rows).toEqual([expect.objectContaining({ productionDate: "2026-11-02", article: "CM1", totalProductionHours: 15.5, productionTons: 100, standardRate: 10 })]);
+  });
+
+  it("prend le vrai en-tête, pas une ligne de titre qui contient aussi « Dates du mois » et « Article » (feuille Avril_2026)", async () => {
+    const workbook = new ExcelJS.Workbook();
+    const worksheet = workbook.addWorksheet("Avril_2026");
+    worksheet.addRow([null, ...Array<string>(13).fill("  REGISTRE DE PRODUCTION JOURNALIER"), null, "DATES DU MOIS", "Jour (graphique)", "Article", "Prod. (T)"]);
+    worksheet.addRow(registryHeader);
+    worksheet.addRow([null, new Date(Date.UTC(2026, 3, 1)), "CG3", 4, 0.5, 0.43, 40, 0, 15]);
+
+    const parsed = await parseImportedWorkbook(Buffer.from(await workbook.xlsx.writeBuffer()));
+
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.rows).toEqual([expect.objectContaining({ productionDate: "2026-04-01", article: "CG3", totalProductionHours: 4, unplannedStopsHours: 0.43 })]);
+  });
+
+  it("ignore sans erreur une légende écrite sous le tableau (ni date ni article)", async () => {
+    const workbook = new ExcelJS.Workbook();
+    const worksheet = workbook.addWorksheet("Janvier_2026");
+    worksheet.addRow(registryHeader);
+    worksheet.addRow([null, new Date(Date.UTC(2026, 0, 2)), "CM1", 6.82, null, 0.78, 40, null, 15]);
+    worksheet.addRow([null, "Texte gris = valeurs estimées d'après les données de Février"]);
+
+    const parsed = await parseImportedWorkbook(Buffer.from(await workbook.xlsx.writeBuffer()));
+
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.rows).toHaveLength(1);
+  });
+});
+
 // Ajouter uniquement les nouvelles valeurs, ne jamais insérer une ligne deux
 // fois, et demander la permission avant de modifier une ancienne saisie déjà
 // enregistrée (au lieu de l'écraser silencieusement comme avant).

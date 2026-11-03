@@ -67,6 +67,18 @@ function readCellText(cell: ExcelJS.Cell) {
   }
 }
 
+/**
+ * Valeur d'une cellule telle qu'Excel l'affiche : pour une formule (=DATE(2026,11,2),
+ * =IF(…;$BI$25;…)), le résultat enregistré par Excel plutôt que l'objet formule.
+ */
+function cellValueOf(cell: ExcelJS.Cell): ExcelJS.CellValue {
+  const value = cell.value;
+  if (value && typeof value === "object" && !(value instanceof Date) && ("formula" in value || "sharedFormula" in value)) {
+    return ((value as ExcelJS.CellFormulaValue).result ?? null) as ExcelJS.CellValue;
+  }
+  return value;
+}
+
 function parseNumeric(value: ExcelJS.CellValue, text: string) {
   if (typeof value === "number") return value;
   const normalized = text.replace(/\s/g, "").replace(",", ".");
@@ -102,14 +114,22 @@ function findSheetYear(worksheet: ExcelJS.Worksheet) {
   return year ? Number(year) : undefined;
 }
 
+/**
+ * Ligne d'en-tête du registre : parmi les lignes qui ont une date ET un article, celle qui
+ * reconnaît le plus de colonnes du registre. Une ligne de titre peut aussi contenir « Dates du
+ * mois » et « Article » (bloc d'analyse à droite, feuille Avril_2026) sans être le vrai en-tête.
+ */
 function findHeaderRow(worksheet: ExcelJS.Worksheet) {
+  let best: { row: ExcelJS.Row; score: number } | undefined;
   for (let rowNumber = 1; rowNumber <= Math.min(100, worksheet.rowCount); rowNumber += 1) {
     const row = worksheet.getRow(rowNumber);
     const rowValues = Array.isArray(row.values) ? row.values : [];
     const headers = rowValues.map((value: ExcelJS.CellValue) => normalizeHeader(String(value ?? "")));
-    if (headers.some((header) => matchesHeader(header, requiredHeaders.date)) && headers.some((header) => matchesHeader(header, requiredHeaders.article))) return row;
+    if (!headers.some((header) => matchesHeader(header, requiredHeaders.date)) || !headers.some((header) => matchesHeader(header, requiredHeaders.article))) continue;
+    const score = [...Object.values(requiredHeaders), optionalHeaders.realHours].filter((aliases) => headers.some((header) => matchesHeader(header, aliases))).length;
+    if (!best || score > best.score) best = { row, score };
   }
-  return undefined;
+  return best?.row;
 }
 
 function calculateRow(row: ImportedProductionRow) {
@@ -190,7 +210,9 @@ export async function parseImportedWorkbook(buffer: Buffer): Promise<ParsedImpor
       const article = readCellText(articleCell).toUpperCase();
       const dateCell = row.getCell(columns.date!);
       if (!article && !readCellText(dateCell)) continue;
-      const productionDate = toIsoDate(dateCell.value, readCellText(dateCell), sheetYear);
+      const productionDate = toIsoDate(cellValueOf(dateCell), readCellText(dateCell), sheetYear);
+      // Légende écrite sous le tableau (« Texte gris = valeurs estimées… ») : ni date ni article.
+      if (!article && !productionDate) continue;
       // Un jour marqué « Repos » reste signalé par les règles de validation ci-dessous
       // (comportement voulu : l'utilisateur voit la ligne dans l'import), mais est
       // capturé à part pour s'afficher comme jour de repos dans Rapports plutôt que
@@ -199,19 +221,19 @@ export async function parseImportedWorkbook(buffer: Buffer): Promise<ParsedImpor
       const asZeroWhenBlank = (column: number | undefined) => {
         if (!column) return 0;
         const cell = row.getCell(column);
-        const value = parseNumeric(cell.value, readCellText(cell));
+        const value = parseNumeric(cellValueOf(cell), readCellText(cell));
         return Number.isNaN(value) && !readCellText(cell) ? 0 : value;
       };
       const plannedStopsHours = asZeroWhenBlank(columns.plannedStopsHours);
       const unplannedStopsHours = asZeroWhenBlank(columns.unplannedStopsHours);
-      const importedRealHours = realHoursColumn ? parseNumeric(row.getCell(realHoursColumn).value, readCellText(row.getCell(realHoursColumn))) : Number.NaN;
+      const importedRealHours = realHoursColumn ? parseNumeric(cellValueOf(row.getCell(realHoursColumn)), readCellText(row.getCell(realHoursColumn))) : Number.NaN;
       const values = {
-        totalProductionHours: columns.totalProductionHours ? parseNumeric(row.getCell(columns.totalProductionHours).value, readCellText(row.getCell(columns.totalProductionHours))) : importedRealHours + plannedStopsHours + unplannedStopsHours,
+        totalProductionHours: columns.totalProductionHours ? parseNumeric(cellValueOf(row.getCell(columns.totalProductionHours)), readCellText(row.getCell(columns.totalProductionHours))) : importedRealHours + plannedStopsHours + unplannedStopsHours,
         plannedStopsHours,
         unplannedStopsHours,
-        productionTons: parseNumeric(row.getCell(columns.productionTons!).value, readCellText(row.getCell(columns.productionTons!))),
+        productionTons: parseNumeric(cellValueOf(row.getCell(columns.productionTons!)), readCellText(row.getCell(columns.productionTons!))),
         wasteTons: asZeroWhenBlank(columns.wasteTons),
-        standardRate: parseNumeric(row.getCell(columns.standardRate!).value, readCellText(row.getCell(columns.standardRate!))),
+        standardRate: parseNumeric(cellValueOf(row.getCell(columns.standardRate!)), readCellText(row.getCell(columns.standardRate!))),
       };
       if (!productionDate || !article || Object.values(values).some((value: number) => !Number.isFinite(value))) {
         errors.push(`Feuille ${worksheet.name}, ligne ${rowNumber} : date, article ou valeurs numériques invalides.`);
@@ -221,7 +243,7 @@ export async function parseImportedWorkbook(buffer: Buffer): Promise<ParsedImpor
         errors.push(`Feuille ${worksheet.name}, ligne ${rowNumber} : les temps, la production ou les rebuts ne respectent pas les règles du registre.`);
         continue;
       }
-      const idValue = idColumn ? parseNumeric(row.getCell(idColumn).value, readCellText(row.getCell(idColumn))) : Number.NaN;
+      const idValue = idColumn ? parseNumeric(cellValueOf(row.getCell(idColumn)), readCellText(row.getCell(idColumn))) : Number.NaN;
       rows.push({ rowNumber, id: Number.isInteger(idValue) && idValue > 0 ? idValue : undefined, productionDate, article, ...values, comment: commentColumn ? readCellText(row.getCell(commentColumn)) : undefined });
     }
   }
