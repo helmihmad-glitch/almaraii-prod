@@ -3,7 +3,7 @@
 // le bouton d’ouverture du rail sur mobile via `useSidebar()`.
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useLocation } from "wouter";
-import { ArrowLeftRight, CalendarDays, ChevronDown, ClipboardList, FileSpreadsheet, LayoutDashboard, LogIn, LogOut, MessageSquare, PackageSearch, Settings2, X, type LucideIcon } from "lucide-react";
+import { ArrowLeftRight, CalendarDays, ChevronDown, ClipboardList, Cog, FileSpreadsheet, LayoutDashboard, LogIn, LogOut, MessageSquare, PackageSearch, Settings2, X, type LucideIcon } from "lucide-react";
 import { BRAND_LOGO_URL } from "@/lib/brand";
 import { trpc } from "@/lib/trpc";
 
@@ -26,6 +26,7 @@ const NAV_ITEMS: NavItem[] = [
       { path: "/programme-journalier-donnee", label: "Ajouter un programme" },
     ],
   },
+  { kind: "link", path: "/estimation-presse", label: "Estimation Presse", icon: Cog },
   {
     kind: "group", label: "Flux de Production", icon: ArrowLeftRight, children: [
       { path: "/silo-pf-production", label: "Production" },
@@ -50,7 +51,7 @@ function groupLabelForPath(path: string): string | null {
 // Pages visibles sans connexion : l’essentiel du suivi, en lecture. Le reste
 // (saisies, imports, paramètres) exige la session admin — voir AdminRoute
 // dans App.tsx, qui applique le même contrôle côté route, pas seulement ici.
-const VISITOR_ALLOWED_PATHS = new Set<string>(["/", "/programme-journalier", "/silo-pf", "/silo-pf-lots"]);
+const VISITOR_ALLOWED_PATHS = new Set<string>(["/", "/programme-journalier", "/estimation-presse", "/silo-pf", "/silo-pf-lots"]);
 
 /** Filtre le rail pour un visiteur : retire les liens non autorisés, et un groupe réduit à un seul enfant devient un lien direct plutôt qu’un groupe à déplier. */
 function filterNavItemsForRole(role: "admin" | "visiteur"): NavItem[] {

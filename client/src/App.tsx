@@ -20,6 +20,7 @@ import SiloExpedition from "./pages/SiloExpedition";
 import SiloLots from "./pages/SiloLots";
 import Reports from "./pages/Reports";
 import SmsSend from "./pages/SmsSend";
+import EstimationPresse from "./pages/EstimationPresse";
 
 /** Garde de route : redirige vers l’accueil tant que la session admin n’est pas confirmée (ne rend rien entre-temps pour éviter un flash de contenu protégé). */
 function AdminRoute({ children }: { children: ReactNode }) {
@@ -44,6 +45,7 @@ function Router() {
       <Route path="/parametres"><AdminRoute><Settings /></AdminRoute></Route>
       <Route path="/programme-journalier" component={DailyProgram} />
       <Route path="/programme-journalier-donnee"><AdminRoute><DailyProgramData /></AdminRoute></Route>
+      <Route path="/estimation-presse" component={EstimationPresse} />
       <Route path="/silo-pf" component={SiloPf} />
       <Route path="/silo-pf-production"><AdminRoute><SiloProduction /></AdminRoute></Route>
       <Route path="/silo-pf-expedition"><AdminRoute><SiloExpedition /></AdminRoute></Route>
