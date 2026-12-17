@@ -97,6 +97,7 @@ export default function Reports() {
 
   // --- Registre journalier filtré (classeur Excel) et rapport PDF par jour : mêmes lignes source. ---
   const registryQuery = trpc.production.list.useQuery();
+  const monthTargetsQuery = trpc.settings.monthTargets.useQuery();
   const registryRows = useMemo(() => (registryQuery.data ?? []).map((row) => ({ ...row, productionDate: row.productionDate.slice(0, 10) })), [registryQuery.data]);
 
   const [filterQuery, setFilterQuery] = useState("");
@@ -127,7 +128,7 @@ export default function Reports() {
   const exportDayPdf = async () => {
     setIsExportingDayPdf(true);
     try {
-      await generateDayPdf({ productionDate: pdfDate, allRows: registryRows, exportComment: pdfComment });
+      await generateDayPdf({ productionDate: pdfDate, allRows: registryRows, exportComment: pdfComment, monthTargets: monthTargetsQuery.data ?? {} });
       toast.success("Rapport PDF journalier généré");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Le rapport PDF ne peut pas être généré.");

@@ -43,6 +43,7 @@ import { getSynchronizedExcelFile, initializeSynchronizedExcel, syncExcelFromRec
 import { importProductionRows, parseImportedWorkbook, previewProductionImport, type ProductionImportPreview } from "./excelImport";
 import { parseDailyProgramWorkbook } from "./dailyProgramExcel";
 import { getPressState, setPressLineTracking, setPressRate } from "./pressDb";
+import { listMonthTargets, setMonthTarget } from "./monthTargetsDb";
 import { createActionPasswordDigest, verifyActionPasswordDigest } from "./settingsSecurity";
 import { ADMIN_SESSION_COOKIE, ADMIN_SESSION_DURATION_MS, getAdminSessionCookieOptions, signAdminSession } from "./_core/adminSession";
 import { isVercelBlobConfigured, storageCreatePresignedUpload, storageGetSignedUrl } from "./storage";
@@ -419,6 +420,15 @@ export const appRouter = router({
     }),
   }),
   settings: router({
+    /** Objectif mensuel de production (tonnes) par mois « AAAA-MM », commun à tous les postes. */
+    monthTargets: publicProcedure.query(() => listMonthTargets()),
+    setMonthTarget: publicProcedure.input(z.object({
+      month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Le mois doit être au format AAAA-MM"),
+      targetTons: z.number().positive("Saisissez un objectif mensuel supérieur à 0.").max(1_000_000),
+    })).mutation(({ ctx, input }) => {
+      assertAdminSession(ctx);
+      return setMonthTarget(input.month, Math.round(input.targetTons * 100) / 100);
+    }),
     listArticles: publicProcedure.query(async () => {
       await initializeProductionArticles();
       return listActiveProductionArticles();

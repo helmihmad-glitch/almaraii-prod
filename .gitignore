@@ -122,3 +122,5 @@ temp/
 /tmp-*
 .local-press-store.json
 .local-press-store.test.json
+.local-targets-store.json
+.local-targets-store.test.json

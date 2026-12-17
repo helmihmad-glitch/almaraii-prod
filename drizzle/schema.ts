@@ -136,6 +136,15 @@ export const dailyProgramLines = pgTable("daily_program_lines", {
   updatedAt: timestamp("updatedAt").defaultNow().notNull(),
 }, (table) => [index("daily_program_lines_program_sequence_index").on(table.programId, table.sequence)]);
 
+// Objectif mensuel de production (tonnes) de l'accueil, partagé par tous les postes.
+export const productionMonthTargets = pgTable("production_month_targets", {
+  id: serial("id").primaryKey(),
+  /** Mois « AAAA-MM ». */
+  month: varchar("month", { length: 7 }).notNull(),
+  targetTons: decimal("targetTons", { precision: 10, scale: 2 }).notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().notNull(),
+}, (table) => [uniqueIndex("production_month_targets_month_unique").on(table.month)]);
+
 // --- Estimation Presse : suivi en direct partagé par tous les postes ---
 // Débit de la presse retenu pour chaque article.
 export const pressRates = pgTable("press_rates", {

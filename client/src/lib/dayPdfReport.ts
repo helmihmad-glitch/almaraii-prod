@@ -68,14 +68,10 @@ function calculateKpis(rows: PdfProductionRow[]) {
   return { totalHours, plannedStops, unplannedStops, activeHours, production, waste, availability, performance, trs: availability * performance * quality };
 }
 
-function monthlyTarget(period: string) {
-  try {
-    const stored = JSON.parse(localStorage.getItem("production-month-targets") ?? "{}") as Record<string, number>;
-    const target = Number(stored[period]);
-    if (Number.isFinite(target) && target > 0) return target;
-  } catch {
-    // Le paramètre par défaut du tableau de bord demeure disponible hors navigateur.
-  }
+/** Objectif du mois : celui enregistré pour tous les postes (accueil), sinon celui du tableau de bord. */
+function monthlyTarget(period: string, monthTargets: Record<string, number> = {}) {
+  const target = Number(monthTargets[period]);
+  if (Number.isFinite(target) && target > 0) return target;
   const configuredMonth = data.months.find((month) => month.daily.some((entry) => entry.date.startsWith(period)));
   return configuredMonth?.target ?? 2500;
 }
@@ -152,7 +148,7 @@ function drawMetricCard(doc: JsPDF, options: { x: number; y: number; width: numb
   doc.roundedRect(x + 5, y + 26.5, Math.max(0, Math.min(ratio, 1)) * (width - 10), 1.45, .7, .7, "F");
 }
 
-export async function generateDayPdf(options: { productionDate: string; allRows: PdfProductionRow[]; exportComment?: string; save?: boolean }) {
+export async function generateDayPdf(options: { productionDate: string; allRows: PdfProductionRow[]; exportComment?: string; save?: boolean; monthTargets?: Record<string, number> }) {
   const dayRows = options.allRows.filter((row) => row.productionDate === options.productionDate);
   if (!dayRows.length) throw new Error("Aucune donnée n’est disponible pour cette journée.");
 
@@ -160,7 +156,7 @@ export async function generateDayPdf(options: { productionDate: string; allRows:
   const monthRowsUpToExportDay = getMonthlyRowsThroughExportDay(options.allRows, options.productionDate);
   const day = calculateKpis(dayRows);
   const month = calculateKpis(monthRowsUpToExportDay);
-  const target = monthlyTarget(period);
+  const target = monthlyTarget(period, options.monthTargets);
   const progress = target > 0 ? month.production / target : 0;
   const remaining = Math.max(target - month.production, 0);
   const { jsPDF } = await import("jspdf");
