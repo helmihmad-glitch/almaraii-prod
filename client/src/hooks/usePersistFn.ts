@@ -16,5 +16,6 @@ export function usePersistFn<T extends noop>(fn: T) {
     } as T;
   }
 
+  
   return persistFn.current!;
 }
