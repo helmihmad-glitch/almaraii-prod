@@ -120,3 +120,5 @@ temp/
 # jamais destinés à être commités) — convention de nommage utilisée tout au
 # long de ce projet pour les distinguer du reste.
 /tmp-*
+.local-press-store.json
+.local-press-store.test.json

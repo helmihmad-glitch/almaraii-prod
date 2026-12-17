@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "wouter";
 import { ArrowLeft, CalendarDays, CalendarPlus, CalendarX, Clock, Cog, Gauge, Menu, RotateCcw, Timer } from "lucide-react";
-import { trpc } from "@/lib/trpc";
+import { toast } from "sonner";
+import { LIVE_QUERY_OPTIONS, trpc } from "@/lib/trpc";
 import { BRAND_LOGO_URL } from "@/lib/brand";
 import { useSidebar } from "@/components/AppShell";
 import {
@@ -12,6 +13,7 @@ import {
   pickCurrentChainedLine,
   programLineWindow,
   timeNear,
+  LATE_TOLERANCE_MINUTES,
   type PressEstimateStatus,
   type ProgramLineState,
 } from "@shared/pressEstimate";
@@ -21,12 +23,13 @@ import "./estimation-presse.css";
 // La production suivie est celle du programme journalier (Liste des programmes) :
 // article, version, quantité, type et horaires viennent de la ligne en cours.
 // Seuls le débit de la presse et les arrêts déjà faits se saisissent ici, avec
-// l'heure de début réelle si la presse n'a pas démarré à l'heure prévue.
+// l'heure de début réelle si la presse n'a pas démarré à l'heure prévue. Ces
+// valeurs sont enregistrées sur le serveur (press.*) : tous les postes voient
+// les mêmes, rafraîchies toutes les 5 secondes.
 
-type LineInputs = { start?: string; pauses?: string };
-
-const LINE_INPUTS_STORAGE_KEY = "estimation-presse-lignes";
-const RATES_STORAGE_KEY = "estimation-presse-debits";
+/** Saisie en cours sur une ligne, pas encore enregistrée (start: null = reprendre le début calculé). */
+type Draft = { lineKey: string; rate?: string; pauses?: string; start?: string | null };
+const SAVE_DELAY_MS = 800;
 
 const STATUS_LABELS: Record<PressEstimateStatus, string> = {
   incomplete: "À compléter",
@@ -38,23 +41,7 @@ const STATUS_LABELS: Record<PressEstimateStatus, string> = {
 };
 const LINE_STATE_LABELS: Record<ProgramLineState, string> = { running: "en cours", upcoming: "à venir", finished: "terminée" };
 
-// Valeurs gardées dans ce navigateur uniquement (confort de saisie) : la page n'enregistre rien côté serveur.
-function readStorage<T extends object>(key: string, fallback: T): T {
-  try {
-    const raw = window.localStorage.getItem(key);
-    return raw ? { ...fallback, ...JSON.parse(raw) } : fallback;
-  } catch {
-    return fallback;
-  }
-}
-function writeStorage(key: string, value: unknown) {
-  try {
-    window.localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Stockage indisponible (navigation privée) : la page fonctionne sans.
-  }
-}
-
+const trackKey = (line: { programDate: string; sequence: number }) => `${line.programDate}#${line.sequence}`;
 const toNumber = (value: string) => Number(value.replace(",", "."));
 const tons = (value: number, digits = 1) => new Intl.NumberFormat("fr-FR", { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value);
 const clock = (date: Date, withSeconds = false) => date.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit", ...(withSeconds ? { second: "2-digit" } : {}) });
@@ -71,10 +58,12 @@ function clockWithDay(date: Date | null, now: Date) {
 
 export default function EstimationPresse() {
   const { openSidebar } = useSidebar();
+  const utils = trpc.useUtils();
   const [now, setNow] = useState(() => new Date());
-  const [lineInputs, setLineInputs] = useState<Record<string, LineInputs>>(() => readStorage<Record<string, LineInputs>>(LINE_INPUTS_STORAGE_KEY, {}));
-  const [ratesByArticle, setRatesByArticle] = useState<Record<string, string>>(() => readStorage<Record<string, string>>(RATES_STORAGE_KEY, {}));
+  const [draft, setDraft] = useState<Draft | null>(null);
   const [chosenLineKey, setChosenLineKey] = useState<string | null>(null);
+  const meQuery = trpc.auth.me.useQuery();
+  const canEdit = meQuery.data?.role === "admin";
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 1000);
@@ -85,9 +74,14 @@ export default function EstimationPresse() {
   // (06:30 → 00:30 : à 00:10, elle appartient encore au programme d'hier).
   const todayIso = localIsoDate(now);
   const yesterdayIso = localIsoDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
-  const todayQuery = trpc.dailyProgram.byDate.useQuery({ programDate: todayIso });
-  const yesterdayQuery = trpc.dailyProgram.byDate.useQuery({ programDate: yesterdayIso });
+  const todayQuery = trpc.dailyProgram.byDate.useQuery({ programDate: todayIso }, LIVE_QUERY_OPTIONS);
+  const yesterdayQuery = trpc.dailyProgram.byDate.useQuery({ programDate: yesterdayIso }, LIVE_QUERY_OPTIONS);
+  const pressQuery = trpc.press.state.useQuery({ programDates: [yesterdayIso, todayIso] }, LIVE_QUERY_OPTIONS);
   const loading = todayQuery.isLoading || yesterdayQuery.isLoading;
+
+  // Valeurs enregistrées (communes à tous les postes), surchargées par la saisie en cours.
+  const savedRates = pressQuery.data?.rates ?? {};
+  const savedTracking = useMemo(() => new Map((pressQuery.data?.lines ?? []).map((item) => [trackKey(item), item])), [pressQuery.data]);
 
   const lines = useMemo(() => {
     const fromProgram = (program: typeof todayQuery.data, programDate: string) => (program?.lines ?? [])
@@ -105,47 +99,91 @@ export default function EstimationPresse() {
   // Les lignes s'enchaînent comme sur la presse : quand une ligne atteint sa quantité,
   // la suivante passe en cours après le temps de changement prévu au programme
   // (voir chainProgramLines). Une heure de début saisie reste prioritaire.
+  const draftLine = draft ? lines.find((item) => item.key === draft.lineKey) : undefined;
+  const draftArticle = (draftLine?.article ?? "").toUpperCase();
   const chained = useMemo(() => chainProgramLines(lines.map((item) => {
     const itemArticle = (item.article ?? "").toUpperCase();
     const bagTons = parseProgramQuantity(item.bagQuantity);
     const bulkTons = parseProgramQuantity(item.bulkQuantity);
-    const itemInputs = lineInputs[item.key] ?? {};
+    const saved = savedTracking.get(trackKey(item));
+    const itemDraft = draft?.lineKey === item.key ? draft : null;
+    const rate = draft?.rate !== undefined && draftArticle === itemArticle ? toNumber(draft.rate) : savedRates[itemArticle] ?? 0;
+    const pauses = itemDraft?.pauses !== undefined ? toNumber(itemDraft.pauses || "0") : saved?.pauseMinutes ?? 0;
+    const start = itemDraft?.start !== undefined ? itemDraft.start : saved?.actualStart ?? null;
     return {
       ...item,
       article: itemArticle,
       bagTons,
       bulkTons,
       targetTons: (bagTons ?? 0) + (bulkTons ?? 0),
-      ratePerHour: toNumber(ratesByArticle[itemArticle] ?? ""),
-      pauseMinutes: toNumber(itemInputs.pauses || "0"),
-      manualStartAt: itemInputs.start ? timeNear(itemInputs.start, item.startAt) : null,
+      ratePerHour: rate,
+      pauseMinutes: pauses,
+      manualStartAt: start ? timeNear(start, item.startAt) : null,
     };
-  }), now), [lines, lineInputs, ratesByArticle, now]);
+  }), now), [lines, draft, draftArticle, savedRates, savedTracking, now]);
 
   const autoLine = pickCurrentChainedLine(chained);
-  const line = chained.find((item) => item.key === chosenLineKey) ?? autoLine;
+  // Pendant une saisie, la page reste sur la ligne modifiée : un débit tapé peut terminer
+  // la ligne en cours (la suivante deviendrait alors « en cours ») avant la fin de la frappe.
+  const line = chained.find((item) => item.key === chosenLineKey)
+    ?? (draft ? chained.find((item) => item.key === draft.lineKey) : undefined)
+    ?? autoLine;
   const lineIndex = line ? chained.indexOf(line) : -1;
   const previousLine = lineIndex > 0 ? chained[lineIndex - 1] : null;
 
   const article = line?.article ?? "";
   const target = line?.targetTons ?? 0;
   const type = line?.bagTons && line?.bulkTons ? "Sac + Vrac" : line?.bagTons ? "Sac" : "Vrac";
-  const inputs = line ? lineInputs[line.key] ?? {} : {};
-  const start = line ? inputs.start || clock(line.effectiveStartAt) : "";
-  const pauses = inputs.pauses ?? "0";
-  const rate = ratesByArticle[article] ?? "";
+  const lineDraft = line && draft?.lineKey === line.key ? draft : null;
+  const savedLine = line ? savedTracking.get(trackKey(line)) : undefined;
+  const rate = lineDraft?.rate ?? (savedRates[article] !== undefined ? String(savedRates[article]) : "");
+  const pauses = lineDraft?.pauses ?? String(savedLine?.pauseMinutes ?? 0);
+  const typedStart = lineDraft?.start !== undefined ? lineDraft.start : savedLine?.actualStart ?? null;
+  const start = line ? typedStart || clock(line.effectiveStartAt) : "";
 
-  const updateLineInputs = (patch: LineInputs) => {
-    if (!line) return;
-    const next = { ...lineInputs, [line.key]: { ...inputs, ...patch } };
-    setLineInputs(next);
-    writeStorage(LINE_INPUTS_STORAGE_KEY, next);
+  // Enregistrement sur le serveur, 0,8 s après la dernière frappe : partagé avec tous les postes.
+  const setRateMutation = trpc.press.setRate.useMutation();
+  const setTrackingMutation = trpc.press.setLineTracking.useMutation();
+  const linesRef = useRef(lines);
+  linesRef.current = lines;
+  const savedTrackingRef = useRef(savedTracking);
+  savedTrackingRef.current = savedTracking;
+  const saveDraft = async (saving: Draft) => {
+    const target = linesRef.current.find((item) => item.key === saving.lineKey);
+    if (!target) return;
+    try {
+      if (saving.rate !== undefined && target.article) {
+        const value = saving.rate.trim() === "" ? null : toNumber(saving.rate);
+        if (value === null || (Number.isFinite(value) && value > 0)) await setRateMutation.mutateAsync({ article: target.article, ratePerHour: value });
+      }
+      if (saving.pauses !== undefined || saving.start !== undefined) {
+        const saved = savedTrackingRef.current.get(trackKey(target));
+        const pauseMinutes = saving.pauses !== undefined ? Math.round(toNumber(saving.pauses || "0")) : saved?.pauseMinutes ?? 0;
+        const actualStart = saving.start !== undefined ? saving.start || null : saved?.actualStart ?? null;
+        if (Number.isFinite(pauseMinutes) && pauseMinutes >= 0) {
+          await setTrackingMutation.mutateAsync({ programDate: target.programDate, sequence: target.sequence, actualStart, pauseMinutes });
+        }
+      }
+      await utils.press.state.invalidate();
+      setDraft((current) => (current === saving ? null : current));
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "L’enregistrement a échoué.");
+    }
   };
-  const setRate = (value: string) => {
-    if (!article) return;
-    const next = { ...ratesByArticle, [article]: value };
-    setRatesByArticle(next);
-    writeStorage(RATES_STORAGE_KEY, next);
+  useEffect(() => {
+    if (!draft) return;
+    const timer = window.setTimeout(() => void saveDraft(draft), SAVE_DELAY_MS);
+    return () => window.clearTimeout(timer);
+    // saveDraft lit les valeurs à jour via des refs : seule la saisie relance le délai.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft]);
+  const edit = (patch: Omit<Draft, "lineKey">) => {
+    if (!line || !canEdit) return;
+    setDraft((current) => (current?.lineKey === line.key ? { ...current, ...patch } : { lineKey: line.key, ...patch }));
+  };
+  const chooseLine = (key: string | null) => {
+    if (draft) void saveDraft(draft); // ne pas perdre une saisie en changeant de ligne
+    setChosenLineKey(key);
   };
 
   const estimate = line?.estimate ?? estimatePressFromDates({ targetTons: 0, ratePerHour: 0, startAt: now, plannedEndAt: null, pauseMinutes: 0, now });
@@ -229,7 +267,7 @@ export default function EstimationPresse() {
                       ? `terminée à ${clock(item.effectiveEndAt)}`
                       : item.startSource !== "planned" ? `début ${item.state === "running" ? "" : "estimé "}${clock(item.effectiveStartAt)}` : "";
                     return (
-                      <button key={item.key} type="button" role="radio" aria-checked={selected} className={selected ? "active" : ""} onClick={() => setChosenLineKey(item.key === autoLine?.key ? null : item.key)}>
+                      <button key={item.key} type="button" role="radio" aria-checked={selected} className={selected ? "active" : ""} onClick={() => chooseLine(item.key === autoLine?.key ? null : item.key)}>
                         <span className="press-line-main"><b>N°{item.sequence}</b> {item.article}{item.version ? ` V${item.version}` : ""}</span>
                         <span className="press-line-time">Prévu {item.plannedStart} → {item.plannedEnd}{real && <i> · {real}</i>}</span>
                         <em className={`press-line-state press-line-${item.state}`}>{LINE_STATE_LABELS[item.state]}</em>
@@ -252,17 +290,24 @@ export default function EstimationPresse() {
               <div className="press-fields">
                 <label className="press-field">
                   <span>Débit presse</span>
-                  <div className="press-unit"><input id="press-rate" inputMode="decimal" value={rate} onChange={(event) => setRate(event.target.value)} placeholder="8" /><em>T/h</em></div>
+                  <div className="press-unit"><input id="press-rate" inputMode="decimal" value={rate} onChange={(event) => edit({ rate: event.target.value })} placeholder="8" disabled={!canEdit} /><em>T/h</em></div>
                 </label>
                 <label className="press-field">
                   <span>Arrêts / pauses</span>
-                  <div className="press-unit"><input id="press-pauses" type="number" min="0" step="5" value={pauses} onChange={(event) => updateLineInputs({ pauses: event.target.value })} /><em>min</em></div>
+                  <div className="press-unit"><input id="press-pauses" type="number" min="0" step="5" value={pauses} onChange={(event) => edit({ pauses: event.target.value })} disabled={!canEdit} /><em>min</em></div>
                 </label>
                 <label className="press-field press-start">
                   <span>Heure de début réelle</span>
-                  <input id="press-start" type="time" value={start} onChange={(event) => updateLineInputs({ start: event.target.value || undefined })} />
+                  <input id="press-start" type="time" value={start} onChange={(event) => edit({ start: event.target.value || null })} disabled={!canEdit} />
                   {line.startSource === "manual" ? (
-                    <button type="button" className="press-reset" onClick={() => updateLineInputs({ start: undefined })}><RotateCcw size={12} />Reprendre le début calculé</button>
+                    <>
+                      {line.manualStartAdjusted && previousLine && (
+                        <small className="press-start-hint press-start-warning">
+                          {typedStart} tombe avant la fin de N°{previousLine.sequence} {previousLine.article} : la presse ne produit qu’un article à la fois, la ligne démarre donc à {clock(line.effectiveStartAt)}.
+                        </small>
+                      )}
+                      {canEdit && <button type="button" className="press-reset" onClick={() => edit({ start: null })}><RotateCcw size={12} />Reprendre le début calculé</button>}
+                    </>
                   ) : line.startSource === "previous" && previousLine ? (
                     <small className="press-start-hint">
                       Calculé : N°{previousLine.sequence} {previousLine.article} {previousLine.estimate.status === "done" ? "a atteint" : "atteindra"} sa quantité à {clock(previousLine.effectiveEndAt)}, plus {formatDurationMinutes(line.changeoverMinutes)} de changement prévu au programme.
@@ -272,6 +317,13 @@ export default function EstimationPresse() {
                   ) : null}
                 </label>
               </div>
+              <p className={`press-sync ${draft || setRateMutation.isPending || setTrackingMutation.isPending ? "saving" : ""}`}>
+                {!canEdit
+                  ? "Lecture seule : connectez-vous en administrateur pour modifier le débit, les arrêts ou l’heure de début."
+                  : draft || setRateMutation.isPending || setTrackingMutation.isPending
+                    ? "Enregistrement…"
+                    : "Débit, arrêts et heure de début sont enregistrés pour tous les postes."}
+              </p>
             </section>
 
             <section className={`press-result press-status-${estimate.status}`} aria-live="polite">
@@ -298,7 +350,7 @@ export default function EstimationPresse() {
                 <div className="press-timeline" aria-label="Frise de la production">
                   <div className="press-track">
                     <i className="press-track-done" style={{ width: `${timeline.now}%` }} />
-                    {timeline.planned !== null && delay !== null && delay > 0.5 && (
+                    {timeline.planned !== null && estimate.status === "late" && (
                       <i className="press-track-late" style={{ left: `${timeline.planned}%`, width: `${timeline.estimated - timeline.planned}%` }} />
                     )}
                     <span className="press-mark press-mark-now" style={{ left: `${timeline.now}%` }} />
@@ -331,7 +383,7 @@ export default function EstimationPresse() {
                     <strong>{STATUS_LABELS[estimate.status]}</strong>
                     <small>
                       {estimate.status === "late" && delay !== null && `Fin estimée ${formatDurationMinutes(delay)} après l’heure prévue (${plannedLabel.time}).`}
-                      {estimate.status === "on-time" && delay !== null && (delay < -0.5 ? `${formatDurationMinutes(-delay)} d’avance sur l’heure prévue (${plannedLabel.time}).` : `Fin à l’heure prévue (${plannedLabel.time}).`)}
+                      {estimate.status === "on-time" && delay !== null && (delay < -0.5 ? `${formatDurationMinutes(-delay)} d’avance sur l’heure prévue (${plannedLabel.time}).` : delay > 0.5 ? `Fin estimée ${formatDurationMinutes(delay)} après l’heure prévue (${plannedLabel.time}), dans la tolérance de ${LATE_TOLERANCE_MINUTES} min.` : `Fin à l’heure prévue (${plannedLabel.time}).`)}
                       {estimate.status === "not-started" && estimate.startAt && `Démarrage à ${startLabel.time}${startLabel.day ? ` ${startLabel.day}` : ""}, dans ${formatDurationMinutes((estimate.startAt.getTime() - now.getTime()) / 60_000)}.`}
                       {estimate.status === "done" && `Les ${tons(target, 0)} T ont été atteintes à ${estimatedLabel.time}${estimatedLabel.day ? ` ${estimatedLabel.day}` : ""}.`}
                     </small>

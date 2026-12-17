@@ -110,3 +110,7 @@
 .press-verdict-late strong { color: #a2402e; }
 .press-verdict-on-time, .press-verdict-done { border-color: rgba(77,123,64,.4); background: #eef5ea; }
 .press-verdict-on-time strong, .press-verdict-done strong { color: #356a40; }
+.press-start-warning { color: #9a4a2e; }
+.press-sync { margin: 14px 0 0; padding-top: 12px; border-top: 1px dashed #e1e6dc; color: #6e7a72; font-size: 11px; line-height: 1.5; }
+.press-sync.saving { color: #9a6a12; }
+.press-field input:disabled { color: var(--ink); background: #f3f5ee; cursor: not-allowed; opacity: 1; }

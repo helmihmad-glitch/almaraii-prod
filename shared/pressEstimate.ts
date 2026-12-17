@@ -44,6 +44,9 @@ export type PressEstimate = {
 
 const MINUTE = 60_000;
 
+/** Un dépassement de l’heure de fin prévue jusqu’à 30 min n’est pas compté comme un retard. */
+export const LATE_TOLERANCE_MINUTES = 30;
+
 function parseTimeOfDay(value: string): { hours: number; minutes: number } | null {
   const match = /^(\d{1,2}):(\d{2})/.exec(value.trim());
   if (!match) return null;
@@ -110,7 +113,7 @@ export function estimatePressFromDates(input: PressEstimateDatesInput): PressEst
   const delayMinutes = plannedEndAt ? (estimatedEndAt.getTime() - plannedEndAt.getTime()) / MINUTE : null;
 
   return {
-    status: done ? "done" : delayMinutes === null ? "running" : delayMinutes > 0.5 ? "late" : "on-time",
+    status: done ? "done" : delayMinutes === null ? "running" : delayMinutes > LATE_TOLERANCE_MINUTES ? "late" : "on-time",
     startAt,
     plannedEndAt,
     producedTons,
@@ -196,6 +199,8 @@ export type ChainedLine<T> = T & {
   /** Début retenu : saisi, enchaîné sur la ligne précédente, ou celui du programme. */
   effectiveStartAt: Date;
   startSource: ChainStartSource;
+  /** Heure saisie antérieure à la fin de la ligne précédente : la ligne démarre à cette fin (une seule production à la fois). */
+  manualStartAdjusted: boolean;
   /** Temps de changement prévu au programme entre la ligne précédente et celle-ci. */
   changeoverMinutes: number;
   estimate: PressEstimate;
@@ -221,7 +226,11 @@ export function chainProgramLines<T extends ChainInputLine>(lines: T[], now: Dat
     const startSource: ChainStartSource = line.manualStartAt
       ? "manual"
       : previous && previous.estimate.status !== "incomplete" ? "previous" : "planned";
-    const effectiveStartAt = startSource === "manual" ? line.manualStartAt!
+    // La presse ne produit qu’un article à la fois : une heure saisie qui tombe avant la
+    // fin de la ligne précédente (estimée, ou prévue faute de débit) est ramenée à cette fin.
+    const previousEnd = previous ? previous.effectiveEndAt : null;
+    const manualStartAdjusted = startSource === "manual" && previousEnd !== null && line.manualStartAt! < previousEnd;
+    const effectiveStartAt = startSource === "manual" ? (manualStartAdjusted ? previousEnd! : line.manualStartAt!)
       : startSource === "previous" ? new Date(previous.effectiveEndAt.getTime() + changeoverMinutes * MINUTE)
       : line.startAt;
     const estimate = estimatePressFromDates({
@@ -230,7 +239,7 @@ export function chainProgramLines<T extends ChainInputLine>(lines: T[], now: Dat
     const effectiveEndAt = estimate.status !== "incomplete" && estimate.estimatedEndAt
       ? estimate.estimatedEndAt
       : new Date(effectiveStartAt.getTime() + (line.endAt.getTime() - line.startAt.getTime()));
-    chained.push({ ...line, effectiveStartAt, startSource, changeoverMinutes, estimate, effectiveEndAt, state: programLineState({ startAt: effectiveStartAt, endAt: effectiveEndAt }, now) });
+    chained.push({ ...line, effectiveStartAt, startSource, manualStartAdjusted, changeoverMinutes, estimate, effectiveEndAt, state: programLineState({ startAt: effectiveStartAt, endAt: effectiveEndAt }, now) });
   }
   return chained;
 }

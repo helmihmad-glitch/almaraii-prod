@@ -42,6 +42,7 @@ import { sendSmsToMany } from "./smsSend";
 import { getSynchronizedExcelFile, initializeSynchronizedExcel, syncExcelFromRecords } from "./excelSync";
 import { importProductionRows, parseImportedWorkbook, previewProductionImport, type ProductionImportPreview } from "./excelImport";
 import { parseDailyProgramWorkbook } from "./dailyProgramExcel";
+import { getPressState, setPressLineTracking, setPressRate } from "./pressDb";
 import { createActionPasswordDigest, verifyActionPasswordDigest } from "./settingsSecurity";
 import { ADMIN_SESSION_COOKIE, ADMIN_SESSION_DURATION_MS, getAdminSessionCookieOptions, signAdminSession } from "./_core/adminSession";
 import { isVercelBlobConfigured, storageCreatePresignedUpload, storageGetSignedUrl } from "./storage";
@@ -511,6 +512,30 @@ export const appRouter = router({
     archiveSmsGroup: publicProcedure.input(z.object({ id: z.number().int().positive() })).mutation(async ({ ctx, input }) => {
       assertAdminSession(ctx);
       return archiveSmsGroup(input.id);
+    }),
+  }),
+  /**
+   * Estimation Presse : débit par article et suivi des lignes du programme (arrêts,
+   * heure de début réelle), partagés par tous les postes. Lecture libre, comme la
+   * page ; modification réservée à la session admin, comme toute écriture du site.
+   */
+  press: router({
+    state: publicProcedure.input(z.object({ programDates: z.array(dateInput).max(3) })).query(({ input }) => getPressState(input.programDates)),
+    setRate: publicProcedure.input(z.object({
+      article: z.string().trim().min(1).max(64),
+      ratePerHour: z.number().positive("Le débit doit être supérieur à 0.").max(500).nullable(),
+    })).mutation(({ ctx, input }) => {
+      assertAdminSession(ctx);
+      return setPressRate(input.article, input.ratePerHour === null ? null : Math.round(input.ratePerHour * 100) / 100);
+    }),
+    setLineTracking: publicProcedure.input(z.object({
+      programDate: dateInput,
+      sequence: z.number().int().min(1).max(999),
+      actualStart: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "L’heure de début doit être au format HH:MM").nullable(),
+      pauseMinutes: z.number().int().min(0).max(1440),
+    })).mutation(({ ctx, input }) => {
+      assertAdminSession(ctx);
+      return setPressLineTracking(input);
     }),
   }),
   dailyProgram: router({

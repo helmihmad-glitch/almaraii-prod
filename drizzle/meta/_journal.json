@@ -78,6 +78,13 @@
       "when": 1792216759685,
       "tag": "0010_normalize_article_codes",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797495571018,
+      "tag": "0011_press_tracking",
+      "breakpoints": true
     }
   ]
 }

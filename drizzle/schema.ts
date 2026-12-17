@@ -136,6 +136,27 @@ export const dailyProgramLines = pgTable("daily_program_lines", {
   updatedAt: timestamp("updatedAt").defaultNow().notNull(),
 }, (table) => [index("daily_program_lines_program_sequence_index").on(table.programId, table.sequence)]);
 
+// --- Estimation Presse : suivi en direct partagé par tous les postes ---
+// Débit de la presse retenu pour chaque article.
+export const pressRates = pgTable("press_rates", {
+  id: serial("id").primaryKey(),
+  article: varchar("article", { length: 64 }).notNull(),
+  ratePerHour: decimal("ratePerHour", { precision: 8, scale: 2 }).notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().notNull(),
+}, (table) => [uniqueIndex("press_rates_article_unique").on(table.article)]);
+
+// Arrêts et heure de début réelle d'une ligne du programme journalier. Rattachés à
+// la date et au N° de la ligne, pas à son id : un ré-import du classeur programme
+// recrée les lignes, et le suivi en cours ne doit pas disparaître pour autant.
+export const pressLineTracking = pgTable("press_line_tracking", {
+  id: serial("id").primaryKey(),
+  programDate: varchar("programDate", { length: 10 }).notNull(),
+  sequence: integer("sequence").notNull(),
+  actualStart: varchar("actualStart", { length: 5 }),
+  pauseMinutes: integer("pauseMinutes").notNull().default(0),
+  updatedAt: timestamp("updatedAt").defaultNow().notNull(),
+}, (table) => [uniqueIndex("press_line_tracking_line_unique").on(table.programDate, table.sequence)]);
+
 // --- Silos de produits finis (reprise du classeur Silo_PF.xlsx) ---
 // Une entrée de production décrit un lot fabriqué, réparti sur un ou plusieurs
 // silos via `siloProductionAllocations`. Une ligne sans date ni lot sert de

@@ -136,4 +136,41 @@ describe("enchaînement des lignes du programme", () => {
     expect(hhmm(timeNear("00:15", night.startAt))).toBe("17 00:15");
     expect(hhmm(timeNear("22:40", night.startAt))).toBe("16 22:40");
   });
+
+  // Cas signalé : DG2 (06:30 → 09:45) et CM1 tous deux « en cours » depuis 07:00, une heure
+  // de début 07:00 ayant été saisie sur CM1 alors que DG2 tournait encore.
+  it("une heure saisie avant la fin de la ligne précédente est ramenée à cette fin : une seule ligne en cours", () => {
+    const [cm1, dm1] = chainProgramLines(program(16, { dm1Start: "07:00" }), at(16, 8, 0)); // CM1 finit à 09:37:30
+
+    expect(dm1.startSource).toBe("manual");
+    expect(dm1.manualStartAdjusted).toBe(true);
+    expect(hhmm(dm1.effectiveStartAt)).toBe("16 09:37");
+    expect(cm1.state).toBe("running");
+    expect(dm1.state).toBe("upcoming");
+  });
+
+  it("même sans débit sur la ligne précédente, une heure saisie ne la chevauche pas (fin prévue retenue)", () => {
+    const [cm1, dm1] = chainProgramLines(program(0, { dm1Start: "07:00" }), at(16, 8, 0));
+
+    expect(cm1.estimate.status).toBe("incomplete");
+    expect(dm1.manualStartAdjusted).toBe(true);
+    expect(hhmm(dm1.effectiveStartAt)).toBe("16 15:35");
+    expect([cm1.state, dm1.state]).toEqual(["running", "upcoming"]);
+  });
+});
+
+describe("tolérance de retard", () => {
+  const ending = (minutesAfterPlannedEnd: number) => computePressEstimate({
+    targetTons: 60, ratePerHour: 10, start: "06:00", plannedEnd: "12:00", pauseMinutes: minutesAfterPlannedEnd, now: at(16, 8, 0),
+  });
+
+  it("un dépassement de 30 min ou moins n'est pas un retard (cas signalé : 12 min)", () => {
+    expect(ending(12)).toMatchObject({ status: "on-time" });
+    expect(Math.round(ending(12).delayMinutes!)).toBe(12);
+    expect(ending(30).status).toBe("on-time");
+  });
+
+  it("au-delà de 30 min, la production est en retard", () => {
+    expect(ending(31).status).toBe("late");
+  });
 });
